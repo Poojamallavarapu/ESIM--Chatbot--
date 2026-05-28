@@ -2,6 +2,7 @@ import os
 import ollama
 import json
 import time
+<<<<<<< Updated upstream
 
 # ==================== CLIENT ====================
 
@@ -73,6 +74,48 @@ def run_ollama_vision(prompt: str, image_input) -> str:
 
     try:
         import base64
+=======
+import re
+import base64
+
+# Model configuration
+VISION_MODELS = {"primary": "minicpm-v:latest"}
+TEXT_MODELS = {"default": "qwen2.5:3b"}
+EMBED_MODEL = "nomic-embed-text"
+
+ollama_client = ollama.Client(
+    host="http://localhost:11434",
+    timeout=600.0,
+)
+
+
+def _unload_model(model_name: str):
+    """Force unload a model to free RAM before loading vision model."""
+    try:
+        ollama_client.generate(model=model_name, prompt="", keep_alive=0)
+        print(f"[RAM] Unloaded {model_name}")
+        time.sleep(1)
+    except Exception:
+        pass
+
+
+def _reload_text_model(model_name: str):
+    """Warm up text model after vision is done."""
+    try:
+        ollama_client.generate(model=model_name, prompt="", keep_alive=300)
+        print(f"[RAM] Reloaded {model_name}")
+    except Exception:
+        pass
+
+
+def run_ollama_vision(prompt: str, image_input) -> str:
+    """Call minicpm-v:latest with Chain-of-Thought for better accuracy."""
+    model = VISION_MODELS["primary"]
+    text_model = TEXT_MODELS["default"]
+
+    try:
+        image_b64 = ""
+>>>>>>> Stashed changes
 
         image_b64 = ""
         if isinstance(image_input, bytes):
@@ -120,13 +163,16 @@ def run_ollama_vision(prompt: str, image_input) -> str:
             ],
             options={
                 "temperature": 0.0,
-                "num_ctx": 8192,
-                "num_predict": 1024,
+                "num_ctx": 2048,
+                "num_predict": 512,
+                "num_thread": 4,
+                "num_gpu": 0,
             },
         )
 
         content = resp["message"]["content"]
 
+<<<<<<< Updated upstream
         import re
         json_match = re.search(r'```json\s*(\{.*?\})\s*```', content, re.DOTALL)
         if json_match:
@@ -136,6 +182,25 @@ def run_ollama_vision(prompt: str, image_input) -> str:
         end = content.rfind('}') + 1
         if start != -1 and end != -1:
             return content[start:end]
+=======
+        # === PARSE JSON FROM MIXED OUTPUT ===
+        json_match = re.search(r'```json\s*(\{.*\})\s*```', content, re.DOTALL)
+        if json_match:
+            try:
+                parsed = json.loads(json_match.group(1))
+                return json.dumps(parsed)
+            except Exception:
+                pass
+
+        start = content.find('{')
+        end = content.rfind('}') + 1
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(content[start:end])
+                return json.dumps(parsed)
+            except Exception:
+                pass
+>>>>>>> Stashed changes
 
         return "{}"
 
@@ -148,6 +213,11 @@ def run_ollama_vision(prompt: str, image_input) -> str:
             "components": [],
             "values": {},
         })
+    finally:
+        print("[RAM] Reloading text model...")
+        _unload_model(VISION_MODELS["primary"])
+        _reload_text_model(TEXT_MODELS["default"])
+
 
 
 # ==================== TEXT ====================
@@ -174,6 +244,10 @@ def run_ollama(prompt: str, mode: str = "default") -> str:
                 "repeat_penalty": 1.1,
             },
         )
+<<<<<<< Updated upstream
+=======
+
+>>>>>>> Stashed changes
         return resp["message"]["content"].strip()
 
     except Exception as e:

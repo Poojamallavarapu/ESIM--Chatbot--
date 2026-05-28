@@ -5,7 +5,9 @@ import io
 import time
 from typing import Dict, Any
 from PIL import Image
-MAX_IMAGE_BYTES = int(0.5*1024 * 1024)  
+
+MAX_IMAGE_BYTES = int(10*1024 * 1024)  # Accept up to 10MB
+
 from .ollama_runner import run_ollama_vision
 
 # === IMPORT PADDLE OCR ===
@@ -13,15 +15,14 @@ try:
     from paddleocr import PaddleOCR
     import logging
     logging.getLogger("ppocr").setLevel(logging.ERROR)
-    
-    # CRITICAL FIX: Disabled MKLDNN and Angle Classification to prevent VM Crashes
+
     ocr_engine = PaddleOCR(
-        use_angle_cls=False,    # <--- MUST BE FALSE TO STOP SIGABRT
+        use_angle_cls=False,
         lang='en',
-        use_gpu=False,          # Force CPU
-        enable_mkldnn=False,    # <--- MUST BE FALSE FOR PADDLE v3 COMPATIBILITY
-        use_mp=False,           # Disable multiprocessing
-        show_log=False 
+        use_gpu=False,
+        enable_mkldnn=False,
+        use_mp=False,
+        show_log=False
     )
     HAS_PADDLE = True
     print("[INIT] PaddleOCR initialized (Safe Mode).")
@@ -32,33 +33,25 @@ except Exception as e:
 
 
 def encode_image(image_path: str) -> str:
-    """Convert image to base64 string."""
     with open(image_path, "rb") as image_file:
         return base64.b64encode(image_file.read()).decode("utf-8")
 
 
 def optimize_image_for_vision(image_path: str) -> bytes:
-    """
-    Resize large images to reduce vision model processing time.
-    Target: Max 1920x1080 while maintaining aspect ratio.
-    """
     try:
         img = Image.open(image_path)
-
         if img.mode not in ('RGB', 'L'):
             img = img.convert('RGB')
 
-        max_width = 1920
-        max_height = 1080
+        max_width = 640
+        max_height = 640
 
         if img.width > max_width or img.height > max_height:
-            # Calculate scaling factor
             scale = min(max_width / img.width, max_height / img.height)
             new_size = (int(img.width * scale), int(img.height * scale))
             img = img.resize(new_size, Image.Resampling.LANCZOS)
-            print(f"[IMAGE] Resized from {img.width}x{img.height} to {new_size[0]}x{new_size[1]}")
+            print(f"[IMAGE] Resized to {new_size[0]}x{new_size[1]}")
 
-        # Convert to bytes (PNG format prevents compression artifacts on text)
         buffer = io.BytesIO()
         img.save(buffer, format='PNG', optimize=True, quality=85)
         return buffer.getvalue()
@@ -70,7 +63,6 @@ def optimize_image_for_vision(image_path: str) -> bytes:
 
 
 def extract_text_with_paddle(image_path: str) -> str:
-    """Extract text using PaddleOCR (Handles rotated/vertical text excellently)."""
     if not HAS_PADDLE:
         return ""
     try:
@@ -80,32 +72,38 @@ def extract_text_with_paddle(image_path: str) -> str:
             for line in result[0]:
                 text = line[1][0]
                 conf = line[1][1]
-
                 if conf > 0.6:
                     detected_texts.append(text)
-
-        full_text = " ".join(detected_texts)
-        return full_text
-
+        return " ".join(detected_texts)
     except Exception as e:
         print(f"[OCR] PaddleOCR Failed: {e}")
         return ""
 
+
+def _safe_components_list(components) -> list:
+    """Convert components to a flat list of strings safely."""
+    result = []
+    seen = set()
+    for comp in components:
+        if isinstance(comp, dict):
+            # Extract name/id from dict if possible
+            name = comp.get("name") or comp.get("id") or comp.get("label") or str(comp)
+            if name not in seen:
+                seen.add(name)
+                result.append(name)
+        elif isinstance(comp, str) and comp not in seen:
+            seen.add(comp)
+            result.append(comp)
+    return result
+
+
 def analyze_and_extract(image_path: str) -> Dict[str, Any]:
-    """
-    Analyze schematic with image optimization, PaddleOCR text injection, and timeout handling.
-    Rejects images larger than 0.5 MB.
-    """
     if not os.path.exists(image_path):
         return {
             "error": "Image file not found",
             "vision_summary": "",
             "component_counts": {},
-            "circuit_analysis": {
-                "circuit_type": "Unknown",
-                "design_errors": [],
-                "design_warnings": []
-            },
+            "circuit_analysis": {"circuit_type": "Unknown", "design_errors": [], "design_warnings": []},
             "components": [],
             "values": {}
         }
@@ -117,11 +115,7 @@ def analyze_and_extract(image_path: str) -> Dict[str, Any]:
             "error": f"Could not read image size: {e}",
             "vision_summary": "",
             "component_counts": {},
-            "circuit_analysis": {
-                "circuit_type": "Unknown",
-                "design_errors": [],
-                "design_warnings": []
-            },
+            "circuit_analysis": {"circuit_type": "Unknown", "design_errors": [], "design_warnings": []},
             "components": [],
             "values": {}
         }
@@ -129,32 +123,22 @@ def analyze_and_extract(image_path: str) -> Dict[str, Any]:
     if file_size > MAX_IMAGE_BYTES:
         size_mb = round(file_size / (1024 * 1024), 2)
         return {
-            "error": f"Image too large ({size_mb} MB). Max allowed size is 0.5 MB.",
+            "error": f"Image too large ({size_mb} MB). Max allowed size is 10 MB.",
             "vision_summary": "",
             "component_counts": {},
-            "circuit_analysis": {
-                "circuit_type": "Unknown",
-                "design_errors": ["Image file size exceeded 0.5 MB limit"],
-                "design_warnings": []
-            },
+            "circuit_analysis": {"circuit_type": "Unknown", "design_errors": ["Image file size exceeded 10 MB limit"], "design_warnings": []},
             "components": [],
             "values": {}
         }
 
-    # === OPTIMIZE IMAGE BEFORE SENDING ===
     print(f"[VISION] Processing image: {os.path.basename(image_path)}")
     image_bytes = optimize_image_for_vision(image_path)
 
-    # === EXTRACT OCR TEXT (CRITICAL STEP) ===
     ocr_text = extract_text_with_paddle(image_path)
-
+    clean_ocr = ocr_text.strip() if ocr_text else "No readable text detected."
     if ocr_text:
-        clean_ocr = ocr_text.strip()
         print(f"[VISION] PaddleOCR Hints injected: {clean_ocr[:100]}...")
-    else:
-        clean_ocr = "No readable text detected."
 
-    # === PROMPT WITH CONTEXT ===
     prompt = f"""
 ANALYZE THIS ELECTRONICS SCHEMATIC IMAGE.
 
@@ -162,18 +146,14 @@ CONTEXT FROM OCR SCAN (Text detected in image):
 "{clean_ocr}"
 
 INSTRUCTIONS:
-1. Use the OCR text to identify component labels (e.g., if you see "D1" text, there is a Diode, R1,R2,R3... for resistor).
+1. Use the OCR text to identify component labels (e.g., D1=Diode, R1=Resistor).
 2. Look for rotated text labels near symbols.
 3. Identify the circuit topology.
 
-VERY IMPORTANT INSTRUCTIONS:
-1. DON'T OVERCALCULATE MODEL COUNT LIKE MODEL COUNT + OCR COUNT
-2. IF THERE IS ANY VALUE NOT PRESENT FOR ANY COMPONENT JUST ADD A QUESTION MARK IN FRONT OF IT
-
-OUTPUT RULES:
-1. Return ONLY valid JSON.
-2. Structure:
-
+VERY IMPORTANT:
+1. DO NOT OVERCALCULATE component counts.
+2. If a value is missing for a component, use "?".
+3. Return ONLY valid JSON. No extra text.
 
 RESPOND WITH JSON ONLY.
 """
@@ -182,11 +162,9 @@ RESPOND WITH JSON ONLY.
     for attempt in range(max_retries):
         try:
             print(f"[VISION] Attempt {attempt + 1}/{max_retries}...")
-
             response_text = run_ollama_vision(prompt, image_bytes)
 
             cleaned_json = response_text.replace("```json", "").replace("```", "").strip()
-
             if "{" in cleaned_json and "}" in cleaned_json:
                 start = cleaned_json.index("{")
                 end = cleaned_json.rindex("}") + 1
@@ -212,12 +190,11 @@ RESPOND WITH JSON ONLY.
                         comp_type = comp[0].upper()
                         if comp_type in counts:
                             counts[comp_type] += 1
-                        elif "DIODE" in comp.upper() or comp.startswith("D"):
-                            counts["D"] = counts.get("D", 0) + 1
                 data["component_counts"] = counts
 
+            # Safe deduplication - handles both strings and dicts
             if data.get("components"):
-                data["components"] = list(dict.fromkeys(data["components"]))
+                data["components"] = _safe_components_list(data["components"])
 
             print(f"[VISION] Success: {data.get('circuit_analysis', {}).get('circuit_type', 'Unknown')}")
             return data
@@ -229,16 +206,11 @@ RESPOND WITH JSON ONLY.
                     "error": f"Vision analysis failed: {str(e)}",
                     "vision_summary": "Unable to analyze circuit image",
                     "component_counts": {},
-                    "circuit_analysis": {
-                        "circuit_type": "Unknown",
-                        "design_errors": ["Analysis timed out or failed"],
-                        "design_warnings": []
-                    },
+                    "circuit_analysis": {"circuit_type": "Unknown", "design_errors": ["Analysis failed"], "design_warnings": []},
                     "components": [],
                     "values": {}
                 }
             else:
-                import time
                 time.sleep(2)
 
 
